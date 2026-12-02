@@ -10,6 +10,12 @@ FROM debian:12 AS build
 
 ARG GO_VERSION=1.22.5
 ARG PREFIX=/opt/katharanp
+# VDE sources are pinned to exact revisions, not to HEAD. support-for-jumbo.patch edits the frame-size lines
+# that vde-2 commit 79d2cda (2026-10-03, configurable -DVDE_MTU) rewrote, so on a newer vde-2 the patch no
+# longer applies and the release breaks. VDE2_REV is the last commit before that change; VDEPLUG4_REV
+# (= v0.1.4) is pinned too, so that vdeplug4-libgen.patch and the bundle do not drift. Bump them on purpose.
+ARG VDE2_REV=1242e9c22398605b15c444af44db3b5d0497fe11
+ARG VDEPLUG4_REV=8648f219faf26fac7de4422b42515f069bc13db5
 ENV PREFIX=${PREFIX}
 # Make the libraries installed in $PREFIX visible to the next builds: gcc reads CPATH for headers and
 # LIBRARY_PATH for linking; LD_LIBRARY_PATH is needed by build steps that run freshly built binaries.
@@ -40,14 +46,18 @@ RUN git clone --depth 1 https://github.com/rd235/s2argv-execs.git && cd s2argv-e
 
 # 2. vdeplug4 (libvdeplug and its modules; needed by vde_plug2tap and by the plugin through cgo)
 COPY packaging/patches/vdeplug4-libgen.patch /src/
-RUN git clone --depth 1 https://github.com/rd235/vdeplug4.git && cd vdeplug4 \
+RUN mkdir vdeplug4 && cd vdeplug4 && git init -q \
+    && git remote add origin https://github.com/rd235/vdeplug4.git \
+    && git fetch --depth 1 origin ${VDEPLUG4_REV} && git checkout -q FETCH_HEAD \
     && patch -p1 < /src/vdeplug4-libgen.patch \
     && mkdir build && cd build && cmake ${CMAKE_COMMON} .. && make -j"$(nproc)" && make install
 
 # 3. vde-2 with the jumbo frames patch of the Docker plugin; TUNTAP stays ON (we need vde_plug2tap)
 COPY third_party/NetworkPlugin/vde/img-src/support-for-jumbo.patch /src/
 COPY packaging/patches/vde_plug2tap-jumbo.patch /src/
-RUN git clone --depth 1 https://github.com/virtualsquare/vde-2 && cd vde-2 \
+RUN mkdir vde-2 && cd vde-2 && git init -q \
+    && git remote add origin https://github.com/virtualsquare/vde-2 \
+    && git fetch --depth 1 origin ${VDE2_REV} && git checkout -q FETCH_HEAD \
     && patch -p1 < /src/support-for-jumbo.patch \
     && patch -p1 < /src/vde_plug2tap-jumbo.patch \
     && mkdir build && cd build \
