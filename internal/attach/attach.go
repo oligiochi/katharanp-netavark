@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -54,10 +55,13 @@ var RunInNetns = func(netnsPath string, args ...string) (string, error) {
 // WaitForInterface waits until an interface exists in a network namespace.
 func WaitForInterface(netnsPath string, name string) error {
 	deadline := time.Now().Add(waitTimeout)
+	laps := 0 // TEMP-MEASURE
 	for {
 		if _, err := RunInNetns(netnsPath, "ip", "link", "show", name); err == nil {
+			tempLogLaps(name, laps) // TEMP-MEASURE
 			return nil
 		}
+		laps++ // TEMP-MEASURE
 		if time.Now().After(deadline) {
 			return fmt.Errorf("interface %s did not appear within %s", name, waitTimeout)
 		}
@@ -131,4 +135,14 @@ func WaitForOperState(netnsPath string, name string, state string) error {
 		}
 		time.Sleep(operStateInterval)
 	}
+}
+
+// TEMP-MEASURE: appends the number of failed checks per interface to a file; to be removed.
+func tempLogLaps(name string, laps int) {
+	f, err := os.OpenFile("/tmp/katharanp-wait.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "%s laps=%d\n", name, laps)
 }
