@@ -127,14 +127,8 @@ func (Driver) Attach(domain string, iface attach.Interface) (mac string, err err
 		return "", fmt.Errorf("cannot move %s into the container: %w", iface.Name, err)
 	}
 
-	if _, err = attach.RunInNetns(iface.NetnsPath, "ip", "link", "set", peer, "name", iface.Name); err != nil {
-		return "", fmt.Errorf("cannot rename %s to %s: %w", peer, iface.Name, err)
-	}
-	if err = attach.SetMAC(iface.NetnsPath, iface.Name, iface.MAC); err != nil {
-		return "", err
-	}
-	if err = attach.SetUp(iface.NetnsPath, iface.Name); err != nil {
-		return "", err
+	if err = attach.Configure(iface, peer); err != nil {
+		return "", fmt.Errorf("cannot configure %s (from %s): %w", iface.Name, peer, err)
 	}
 	if err = attach.ApplySysctls(iface.NetnsPath, iface.Sysctls); err != nil {
 		return "", err
@@ -146,7 +140,7 @@ func (Driver) Attach(domain string, iface attach.Interface) (mac string, err err
 	if err = kern.setUp(host); err != nil {
 		return "", err
 	}
-	return attach.ReadMAC(iface.NetnsPath, iface.Name)
+	return attach.FinalMAC(iface)
 }
 
 // Detach deletes the interface inside the container: deleting one end removes the pair. A container

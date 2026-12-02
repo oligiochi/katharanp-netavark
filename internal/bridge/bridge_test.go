@@ -70,11 +70,19 @@ func fakeEnv(t *testing.T) (*fakeKernel, *[]string) {
 	t.Helper()
 	f := &fakeKernel{links: map[string]bool{}}
 	var cmds []string
-	origKern, origID, origRun, origNetns := kern, randomID, attach.RunInNetns, netnsExists
-	t.Cleanup(func() { kern, randomID, attach.RunInNetns, netnsExists = origKern, origID, origRun, origNetns })
+	origKern, origID, origRun, origStdin, origNetns := kern, randomID, attach.RunInNetns, attach.RunInNetnsStdin, netnsExists
+	t.Cleanup(func() { kern, randomID, attach.RunInNetns, attach.RunInNetnsStdin, netnsExists = origKern, origID, origRun, origStdin, origNetns })
 	kern = f
 	randomID = func() (string, error) { return "0a1b2c3d", nil }
 	netnsExists = func(string) bool { return true }
+	attach.RunInNetnsStdin = func(netns, stdin string, args ...string) (string, error) {
+		cmd := "ip -batch - <<" + strings.ReplaceAll(strings.TrimSpace(stdin), "\n", "; ")
+		cmds = append(cmds, cmd)
+		if f.failOn == "run:"+cmd {
+			return "", errors.New("run failed: " + cmd)
+		}
+		return "", nil
+	}
 	attach.RunInNetns = func(netns string, args ...string) (string, error) {
 		cmd := strings.Join(args, " ")
 		cmds = append(cmds, cmd)
@@ -174,7 +182,7 @@ func TestAttach(t *testing.T) {
 		Sysctls: map[string]string{"net.ipv4.conf.eth1.rp_filter": "0"},
 	}
 	mac, err := Driver{}.Attach("kt-963ca160b022", iface)
-	if err != nil || mac != "02:aa:bb:cc:dd:ee" {
+	if err != nil || mac != "02:00:00:00:00:01" {
 		t.Fatalf("Attach = %q, %v", mac, err)
 	}
 	wantKernel := "addVeth ktv0a1b2c3d ktc0a1b2c3d|setMTU ktv0a1b2c3d 65535|" +
@@ -183,14 +191,26 @@ func TestAttach(t *testing.T) {
 		t.Errorf("kernel calls:\n got %s\nwant %s", got, wantKernel)
 	}
 	wantCmds := []string{
-		"ip link set ktc0a1b2c3d name eth1",
-		"ip link set eth1 address 02:00:00:00:00:01",
-		"ip link set eth1 up",
+		"ip -batch - <<link set ktc0a1b2c3d name eth1; link set eth1 address 02:00:00:00:00:01; link set eth1 up",
 		"sysctl -w net.ipv4.conf.eth1.rp_filter=0",
-		"ip -j link show dev eth1",
 	}
 	if got := strings.Join(*cmds, "|"); got != strings.Join(wantCmds, "|") {
 		t.Errorf("container commands:\n got %s\nwant %s", got, strings.Join(wantCmds, "|"))
+	}
+}
+
+// Without a static MAC the address comes from the kernel, and several sysctls go in one call.
+func TestAttachReadsMACAndBatchesSysctls(t *testing.T) {
+	_, cmds := fakeEnv(t)
+	iface := attach.Interface{NetnsPath: "/run/netns/c1", Name: "eth1",
+		Sysctls: map[string]string{"b": "2", "a": "1"}}
+	mac, err := Driver{}.Attach("kt-x", iface)
+	if err != nil || mac != "02:aa:bb:cc:dd:ee" {
+		t.Fatalf("Attach = %q, %v", mac, err)
+	}
+	want := "ip -batch - <<link set ktc0a1b2c3d name eth1; link set eth1 up|sysctl -w a=1 b=2|ip -j link show dev eth1"
+	if got := strings.Join(*cmds, "|"); got != want {
+		t.Errorf("container commands:\n got %s\nwant %s", got, want)
 	}
 }
 
@@ -198,8 +218,8 @@ func TestAttach(t *testing.T) {
 func TestAttachFailureDeletesVeth(t *testing.T) {
 	iface := attach.Interface{NetnsPath: "/run/netns/c1", Name: "eth1", MAC: "02:00:00:00:00:01",
 		Sysctls: map[string]string{"a": "1"}}
-	for _, step := range []string{"setMTU", "moveToNetns", "run:ip link set ktc0a1b2c3d name eth1", "run:ip link set eth1 address 02:00:00:00:00:01",
-		"run:ip link set eth1 up", "run:sysctl -w a=1", "setMaster", "setUp"} {
+	for _, step := range []string{"setMTU", "moveToNetns", "run:ip -batch - <<link set ktc0a1b2c3d name eth1; link set eth1 address 02:00:00:00:00:01; link set eth1 up",
+		"run:sysctl -w a=1", "setMaster", "setUp"} {
 		f, _ := fakeEnv(t)
 		f.failOn = step
 		if _, err := (Driver{}).Attach("kt-x", iface); err == nil {

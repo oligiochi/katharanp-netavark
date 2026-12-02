@@ -55,20 +55,12 @@ func attachIface(ref ifaceRef) (mac string, err error) {
 	if err = attach.WaitForInterface(iface.NetnsPath, iface.Name); err != nil {
 		return "", err
 	}
-	if err = attach.SetMAC(iface.NetnsPath, iface.Name, iface.MAC); err != nil {
-		return "", err
-	}
-	if err = attach.SetUp(iface.NetnsPath, iface.Name); err != nil {
-		return "", err
-	}
-
 	// A tap already has carrier when vde_plug2tap opens it, before the interface is brought up, so the kernel
 	// never gets a carrier change afterwards and the operational state stays UNKNOWN. Toggling the carrier
 	// makes the kernel recompute it, and the interface shows as UP like a veth.
-	for _, state := range []string{"off", "on"} {
-		if _, err = attach.RunInNetns(iface.NetnsPath, "ip", "link", "set", iface.Name, "carrier", state); err != nil {
-			return "", fmt.Errorf("cannot refresh carrier of %s: %w", iface.Name, err)
-		}
+	if err = attach.Configure(iface, iface.Name,
+		"link set "+iface.Name+" carrier off", "link set "+iface.Name+" carrier on"); err != nil {
+		return "", err
 	}
 	// The kernel recomputes the operational state asynchronously: wait for it instead of sleeping.
 	if err = attach.WaitForOperState(iface.NetnsPath, iface.Name, "UP"); err != nil {
@@ -78,7 +70,7 @@ func attachIface(ref ifaceRef) (mac string, err error) {
 	if err = attach.ApplySysctls(iface.NetnsPath, iface.Sysctls); err != nil {
 		return "", err
 	}
-	return attach.ReadMAC(iface.NetnsPath, iface.Name)
+	return attach.FinalMAC(iface)
 }
 
 // pidFilePath returns the pidfile of the process keeping an interface alive.

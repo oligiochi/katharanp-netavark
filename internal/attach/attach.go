@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"sort"
 	"strings"
 	"time"
 )
@@ -38,8 +39,21 @@ type Interface struct {
 // tests can replace it.
 // On failure, the error includes the command stderr, which is what the user ends up seeing.
 var RunInNetns = func(netnsPath string, args ...string) (string, error) {
+	return runInNetns(netnsPath, "", args...)
+}
+
+// RunInNetnsStdin is RunInNetns for a command that reads its standard input (ip -batch -). It is a variable
+// so that tests can replace it.
+var RunInNetnsStdin = func(netnsPath string, stdin string, args ...string) (string, error) {
+	return runInNetns(netnsPath, stdin, args...)
+}
+
+func runInNetns(netnsPath string, stdin string, args ...string) (string, error) {
 	cmd := exec.Command("nsenter", append([]string{"--net=" + netnsPath}, args...)...)
 	var stdout, stderr bytes.Buffer
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -65,47 +79,59 @@ func WaitForInterface(netnsPath string, name string) error {
 	}
 }
 
-// SetMAC sets the MAC address of an interface; an empty address keeps the current one.
-func SetMAC(netnsPath string, name string, mac string) error {
-	if mac == "" {
+// Configure sets up a container interface with a single ip process: it renames the interface from current
+// to iface.Name when they differ, sets the MAC address (if any), brings the interface up and then runs the
+// extra ip commands (without the leading "ip", e.g. "link set eth1 carrier off").
+func Configure(iface Interface, current string, extra ...string) error {
+	var batch []string
+	if current != iface.Name {
+		batch = append(batch, "link set "+current+" name "+iface.Name)
+	}
+	if iface.MAC != "" {
+		batch = append(batch, "link set "+iface.Name+" address "+iface.MAC)
+	}
+	batch = append(batch, "link set "+iface.Name+" up")
+	batch = append(batch, extra...)
+	// ip -batch stops at the first failing line and reports it on stderr.
+	if _, err := RunInNetnsStdin(iface.NetnsPath, strings.Join(batch, "\n")+"\n", "ip", "-batch", "-"); err != nil {
+		return fmt.Errorf("cannot configure %s: %w", iface.Name, err)
+	}
+	return nil
+}
+
+// ApplySysctls applies the already resolved sysctls of an interface with a single sysctl process. The error
+// lists every key, because sysctl does not say which one it could not write.
+func ApplySysctls(netnsPath string, sysctls map[string]string) error {
+	if len(sysctls) == 0 {
 		return nil
 	}
-	if _, err := RunInNetns(netnsPath, "ip", "link", "set", name, "address", mac); err != nil {
-		return fmt.Errorf("cannot set MAC address of %s: %w", name, err)
-	}
-	return nil
-}
-
-// SetUp brings an interface up.
-func SetUp(netnsPath string, name string) error {
-	if _, err := RunInNetns(netnsPath, "ip", "link", "set", name, "up"); err != nil {
-		return fmt.Errorf("cannot bring %s up: %w", name, err)
-	}
-	return nil
-}
-
-// ApplySysctls applies already resolved sysctls (key=value) in a network namespace.
-func ApplySysctls(netnsPath string, sysctls map[string]string) error {
+	assignments := make([]string, 0, len(sysctls))
 	for key, value := range sysctls {
-		if _, err := RunInNetns(netnsPath, "sysctl", "-w", key+"="+value); err != nil {
-			return fmt.Errorf("cannot apply sysctl %s=%s: %w", key, value, err)
-		}
+		assignments = append(assignments, key+"="+value)
+	}
+	sort.Strings(assignments)
+	if _, err := RunInNetns(netnsPath, append([]string{"sysctl", "-w"}, assignments...)...); err != nil {
+		return fmt.Errorf("cannot apply sysctls %s: %w", strings.Join(assignments, " "), err)
 	}
 	return nil
 }
 
-// ReadMAC returns the MAC address of an interface. It goes through netlink (ip -j): /sys/class/net would
-// show the namespace sysfs was mounted in, not the one nsenter entered.
-func ReadMAC(netnsPath string, name string) (string, error) {
-	out, err := RunInNetns(netnsPath, "ip", "-j", "link", "show", "dev", name)
+// FinalMAC returns the MAC address of an interface once configured. A static MAC is already known, so no
+// process is needed; otherwise it is read through netlink (ip -j): /sys/class/net would show the namespace
+// sysfs was mounted in, not the one nsenter entered.
+func FinalMAC(iface Interface) (string, error) {
+	if iface.MAC != "" {
+		return strings.ToLower(iface.MAC), nil
+	}
+	out, err := RunInNetns(iface.NetnsPath, "ip", "-j", "link", "show", "dev", iface.Name)
 	if err != nil {
-		return "", fmt.Errorf("cannot read MAC address of %s: %w", name, err)
+		return "", fmt.Errorf("cannot read MAC address of %s: %w", iface.Name, err)
 	}
 	var links []struct {
 		Address string `json:"address"`
 	}
 	if err := json.Unmarshal([]byte(out), &links); err != nil || len(links) == 0 {
-		return "", fmt.Errorf("cannot parse MAC address of %s from %q", name, out)
+		return "", fmt.Errorf("cannot parse MAC address of %s from %q", iface.Name, out)
 	}
 	return links[0].Address, nil
 }
