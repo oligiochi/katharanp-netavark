@@ -10,12 +10,6 @@ FROM debian:12 AS build
 
 ARG GO_VERSION=1.22.5
 ARG PREFIX=/opt/katharanp
-# VDE sources are pinned to exact revisions, not to HEAD. support-for-jumbo.patch edits the frame-size lines
-# that vde-2 commit 79d2cda (2026-10-03, configurable -DVDE_MTU) rewrote, so on a newer vde-2 the patch no
-# longer applies and the release breaks. VDE2_REV is the last commit before that change; VDEPLUG4_REV
-# (= v0.1.4) is pinned too, so that vdeplug4-libgen.patch and the bundle do not drift. Bump them on purpose.
-ARG VDE2_REV=1242e9c22398605b15c444af44db3b5d0497fe11
-ARG VDEPLUG4_REV=8648f219faf26fac7de4422b42515f069bc13db5
 ENV PREFIX=${PREFIX}
 # Make the libraries installed in $PREFIX visible to the next builds: gcc reads CPATH for headers and
 # LIBRARY_PATH for linking; LD_LIBRARY_PATH is needed by build steps that run freshly built binaries.
@@ -46,22 +40,18 @@ RUN git clone --depth 1 https://github.com/rd235/s2argv-execs.git && cd s2argv-e
 
 # 2. vdeplug4 (libvdeplug and its modules; needed by vde_plug2tap and by the plugin through cgo)
 COPY packaging/patches/vdeplug4-libgen.patch /src/
-RUN mkdir vdeplug4 && cd vdeplug4 && git init -q \
-    && git remote add origin https://github.com/rd235/vdeplug4.git \
-    && git fetch --depth 1 origin ${VDEPLUG4_REV} && git checkout -q FETCH_HEAD \
+RUN git clone --depth 1 https://github.com/rd235/vdeplug4.git && cd vdeplug4 \
     && patch -p1 < /src/vdeplug4-libgen.patch \
     && mkdir build && cd build && cmake ${CMAKE_COMMON} .. && make -j"$(nproc)" && make install
 
-# 3. vde-2 with the jumbo frames patch of the Docker plugin; TUNTAP stays ON (we need vde_plug2tap)
-COPY third_party/NetworkPlugin/vde/img-src/support-for-jumbo.patch /src/
+# 3. vde-2 with jumbo frames; TUNTAP stays ON (we need vde_plug2tap).
+# VDE_MTU is the frame size of vde_switch (upstream option since 79d2cda); 16384 is the buffer size the
+# Docker plugin gets from its support-for-jumbo.patch. vde_plug2tap has its own buffer, sized by a patch.
 COPY packaging/patches/vde_plug2tap-jumbo.patch /src/
-RUN mkdir vde-2 && cd vde-2 && git init -q \
-    && git remote add origin https://github.com/virtualsquare/vde-2 \
-    && git fetch --depth 1 origin ${VDE2_REV} && git checkout -q FETCH_HEAD \
-    && patch -p1 < /src/support-for-jumbo.patch \
+RUN git clone --depth 1 https://github.com/virtualsquare/vde-2 && cd vde-2 \
     && patch -p1 < /src/vde_plug2tap-jumbo.patch \
     && mkdir build && cd build \
-    && cmake ${CMAKE_COMMON} -DENABLE_CRYPTCAB=OFF -DENABLE_VDE_OVER_NS=OFF -DENABLE_ROUTER=OFF \
+    && cmake ${CMAKE_COMMON} -DVDE_MTU=16384 -DENABLE_CRYPTCAB=OFF -DENABLE_VDE_OVER_NS=OFF -DENABLE_ROUTER=OFF \
              -DENABLE_VXLAN=OFF -DENABLE_PCAP=OFF .. \
     && make -j"$(nproc)" && make install
 
@@ -83,7 +73,8 @@ RUN for f in ${PREFIX}/bin/*; do patchelf --set-rpath '$ORIGIN/../lib' "$f" 2>/d
     for f in ${PREFIX}/lib/*.so*; do [ -L "$f" ] || patchelf --set-rpath '$ORIGIN' "$f" 2>/dev/null || true; done; \
     for f in ${PREFIX}/lib/vdeplug/*.so*; do [ -L "$f" ] || patchelf --set-rpath '$ORIGIN/..' "$f" 2>/dev/null || true; done
 
-# 6. minimal bundle: only what the plugin uses, plus licenses and the exact source revisions (VDE is GPL)
+# 6. minimal bundle: only what the plugin uses, plus licenses and the exact source revisions (VDE is GPL).
+# The sources are cloned from HEAD, so SOURCES (URL and commit of each clone) is what says what was built.
 RUN set -e; B=/bundle/katharanp; \
     mkdir -p $B/bin $B/lib/vdeplug $B/licenses; \
     cp ${PREFIX}/bin/katharanp_vde ${PREFIX}/bin/katharanp ${PREFIX}/bin/vde_switch ${PREFIX}/bin/vde_plug2tap $B/bin/; \
