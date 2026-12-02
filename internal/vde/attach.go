@@ -16,13 +16,9 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/oligiochi/katharanp-netavark/internal/attach"
 )
-
-// carrierPause is the pause after each carrier change.
-const carrierPause = 50 * time.Millisecond
 
 // ifaceRef locates an interface of a switch: where its control socket is and where its handle is kept.
 type ifaceRef struct {
@@ -73,7 +69,10 @@ func attachIface(ref ifaceRef) (mac string, err error) {
 		if _, err = attach.RunInNetns(iface.NetnsPath, "ip", "link", "set", iface.Name, "carrier", state); err != nil {
 			return "", fmt.Errorf("cannot refresh carrier of %s: %w", iface.Name, err)
 		}
-		time.Sleep(carrierPause)
+	}
+	// The kernel recomputes the operational state asynchronously: wait for it instead of sleeping.
+	if err = attach.WaitForOperState(iface.NetnsPath, iface.Name, "UP"); err != nil {
+		return "", err
 	}
 
 	if err = attach.ApplySysctls(iface.NetnsPath, iface.Sysctls); err != nil {

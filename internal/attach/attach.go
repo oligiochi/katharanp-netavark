@@ -20,6 +20,9 @@ const (
 	waitTimeout = 2 * time.Second
 	// waitInterval is the pause between two checks.
 	waitInterval = 50 * time.Millisecond
+	// operStateTimeout and operStateInterval bound and pace WaitForOperState.
+	operStateTimeout  = 500 * time.Millisecond
+	operStateInterval = 5 * time.Millisecond
 )
 
 // Interface is a container interface to attach to a collision domain.
@@ -105,4 +108,27 @@ func ReadMAC(netnsPath string, name string) (string, error) {
 		return "", fmt.Errorf("cannot parse MAC address of %s from %q", name, out)
 	}
 	return links[0].Address, nil
+}
+
+// WaitForOperState waits until the operational state of an interface is the given one (e.g. "UP"). Giving
+// up is not an error for the caller to fail on: the state is only informative, so the function returns nil
+// after the timeout and an error only when the interface cannot be queried.
+func WaitForOperState(netnsPath string, name string, state string) error {
+	deadline := time.Now().Add(operStateTimeout)
+	for {
+		out, err := RunInNetns(netnsPath, "ip", "-j", "link", "show", "dev", name)
+		if err != nil {
+			return fmt.Errorf("cannot read state of %s: %w", name, err)
+		}
+		var links []struct {
+			OperState string `json:"operstate"`
+		}
+		if json.Unmarshal([]byte(out), &links) == nil && len(links) > 0 && links[0].OperState == state {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return nil
+		}
+		time.Sleep(operStateInterval)
+	}
 }
