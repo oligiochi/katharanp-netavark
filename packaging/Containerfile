@@ -59,13 +59,18 @@ RUN git clone --depth 1 https://github.com/virtualsquare/vde-2 && cd vde-2 \
 WORKDIR /src/katharanp-netavark
 COPY . .
 RUN CGO_ENABLED=1 CGO_CFLAGS="-I${PREFIX}/include" CGO_LDFLAGS="-L${PREFIX}/lib" go test ./...
-RUN CGO_ENABLED=1 \
+# VERSION is the version reported by `info`. The release workflow passes it explicitly, because git describe
+# is ambiguous when several tags (v0.1.5 and v0.1.5-rc2) point to the same commit.
+ARG VERSION=
+RUN V="${VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo dev)}"; \
+    CGO_ENABLED=1 \
     CGO_CFLAGS="-I${PREFIX}/include" \
     CGO_LDFLAGS="-L${PREFIX}/lib -Wl,-rpath,\$ORIGIN/../lib" \
-    go build -ldflags "-X main.version=$(git describe --tags --always --dirty 2>/dev/null || echo dev)" \
+    go build -ldflags "-X main.version=${V}" \
        -o ${PREFIX}/bin/katharanp_vde ./cmd/katharanp_vde
-RUN CGO_ENABLED=0 \
-    go build -ldflags "-X main.version=$(git describe --tags --always --dirty 2>/dev/null || echo dev)" \
+RUN V="${VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo dev)}"; \
+    CGO_ENABLED=0 \
+    go build -ldflags "-X main.version=${V}" \
        -o ${PREFIX}/bin/katharanp ./cmd/katharanp
 
 # 5. make sure every ELF file has a relative RPATH (patchelf fails on non-ELF files)

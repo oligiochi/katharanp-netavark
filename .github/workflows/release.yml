@@ -26,15 +26,37 @@ jobs:
           submodules: recursive
           fetch-depth: 0          # git describe needs the tags to compute the plugin version
 
-      - name: Build bundle
-        run: |
-          docker build -f packaging/Containerfile --output type=local,dest=dist .
-          ls -la dist/
-
-      - name: Name and checksum
+      - name: Compute version
         run: |
           version="${GITHUB_REF_NAME}"
           [ "${GITHUB_REF_TYPE}" = tag ] || version="dev-${GITHUB_SHA::7}"
+          echo "VERSION=${version}" >> "$GITHUB_ENV"
+
+      - name: Build bundle
+        run: |
+          docker build -f packaging/Containerfile --build-arg VERSION="${VERSION}" \
+            --output type=local,dest=dist .
+          ls -la dist/
+
+      - name: Verify the version reported by the plugins
+        run: |
+          tmp="$(mktemp -d)"
+          tar -xzf dist/katharanp-bundle-${{ matrix.arch }}.tar.gz -C "$tmp"
+          status=0
+          for bin in katharanp_vde katharanp; do
+            out="$("$tmp/katharanp/bin/${bin}" info)"
+            echo "${bin} info: ${out}"
+            got="$(printf '%s' "$out" | jq -r .version)"
+            if [ "$got" != "${VERSION}" ]; then
+              echo "::error::${bin} reports version '${got}', expected '${VERSION}'"
+              status=1
+            fi
+          done
+          exit $status
+
+      - name: Name and checksum
+        run: |
+          version="${VERSION}"
           name="katharanp-netavark-${version}-linux-${{ matrix.arch }}.tar.gz"
           mv "dist/katharanp-bundle-${{ matrix.arch }}.tar.gz" "dist/${name}"
           for bin in katharanp_vde katharanp; do
